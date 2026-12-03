@@ -170,7 +170,7 @@ flowchart TB
         direction TB
         REPO["OrderRepository"]
         UOW["UnitOfWork"]
-        DB[("AppDbContext<br/>EF Core · in-memory DB")]
+        DB[("AppDbContext<br/>EF Core · SQLite")]
     end
 
     subgraph INFRA["Infrastructure"]
@@ -316,6 +316,7 @@ No layer catches the exception itself. It travels up to the Presentation layer, 
 |---|---|---|
 | `ValidationException` | Application (validator) | 400 |
 | `NotFoundException` | Application (handler) | 404 |
+| `ConcurrencyConflictException` | Application (stale version) or Persistence (save-time race) | 409 |
 | `DomainException` | Domain (entity / value object) | 422 |
 | anything else | any layer | 500 |
 
@@ -329,11 +330,15 @@ This repo has a working .NET 10 example of every layer above, built around one f
 
 ```bash
 dotnet build
-dotnet test                                # 7 unit tests (Domain + Application)
+dotnet test                                # 22 unit tests (Domain + Application)
 dotnet run --project src/CleanArch.Api     # http://localhost:5257
 ```
 
-Then open [src/CleanArch.Api/CleanArch.Api.http](src/CleanArch.Api/CleanArch.Api.http) in VS Code (REST Client extension) or Visual Studio and send the requests. The sample uses an **in-memory database**, so no setup is needed. Data resets when the app restarts.
+Then open [src/CleanArch.Api/CleanArch.Api.http](src/CleanArch.Api/CleanArch.Api.http) in VS Code (REST Client extension) or Visual Studio and send the requests. The sample uses **SQLite**: the database file `cleanarch.db` is created automatically on first run, so no setup is needed. Delete the file to start fresh.
+
+### Worked example: which logic goes in which layer?
+
+**[docs/update-order-walkthrough.md](docs/update-order-walkthrough.md)** walks through `PUT /api/orders/{id}` (update an order). That operation has rules in every layer: input checks, an edit time window, a total limit, duplicate products, stale data, and two requests racing each other. For each rule it explains **why** it belongs in its layer.
 
 ### Project structure
 
@@ -360,7 +365,7 @@ CleanArch.slnx
 | Base entity / domain exception | [BaseEntity.cs](src/CleanArch.Domain/Common/BaseEntity.cs), [DomainException.cs](src/CleanArch.Domain/Common/DomainException.cs) |
 | **Application** | |
 | Interfaces that outer layers implement | [Abstractions/](src/CleanArch.Application/Abstractions/) (`IOrderRepository`, `IUnitOfWork`, `IEmailService`, `IDateTimeProvider`) |
-| Command + handler (changes state) | [CreateOrder/](src/CleanArch.Application/Orders/Commands/CreateOrder/), [CancelOrder/](src/CleanArch.Application/Orders/Commands/CancelOrder/) |
+| Command + handler (changes state) | [CreateOrder/](src/CleanArch.Application/Orders/Commands/CreateOrder/), [UpdateOrder/](src/CleanArch.Application/Orders/Commands/UpdateOrder/), [CancelOrder/](src/CleanArch.Application/Orders/Commands/CancelOrder/) |
 | Query + handler (reads only) | [GetOrderById/](src/CleanArch.Application/Orders/Queries/GetOrderById/), [GetOrders/](src/CleanArch.Application/Orders/Queries/GetOrders/) |
 | Input validation | [CreateOrderCommandValidator.cs](src/CleanArch.Application/Orders/Commands/CreateOrder/CreateOrderCommandValidator.cs) |
 | DTOs + mapping | [OrderDto.cs](src/CleanArch.Application/Orders/Dtos/OrderDto.cs), [OrderMappings.cs](src/CleanArch.Application/Orders/Dtos/OrderMappings.cs) |
@@ -389,5 +394,5 @@ See [diagram 4 (error flow)](#4-error-flow-breaking-a-business-rule-cancel-an-or
 
 ### Try swapping a layer
 
-- **Use a real database:** add `Microsoft.EntityFrameworkCore.SqlServer` to Persistence and change `UseInMemoryDatabase(...)` to `UseSqlServer(...)` in [Persistence/DependencyInjection.cs](src/CleanArch.Persistence/DependencyInjection.cs). Domain, Application and the API don't change.
+- **Use a real database:** add `Microsoft.EntityFrameworkCore.SqlServer` to Persistence and change `UseSqlite(...)` to `UseSqlServer(...)` (and the connection string in `appsettings.json`) in [Persistence/DependencyInjection.cs](src/CleanArch.Persistence/DependencyInjection.cs). Domain, Application and the API don't change.
 - **Send real email:** write a new `IEmailService` in Infrastructure and register it instead of `LoggingEmailService`. Again, nothing else changes.

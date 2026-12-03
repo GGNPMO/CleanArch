@@ -48,5 +48,5 @@ public sealed class FakeEmailService : IEmailService
 
 public sealed class FixedClock(DateTime utcNow) : IDateTimeProvider
 {
-    public DateTime UtcNow { get; } = utcNow;
+    public DateTime UtcNow { get; set; } = utcNow;
 }

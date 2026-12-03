@@ -10,6 +10,8 @@ public static class OrderMappings
         order.CustomerEmail,
         order.Status.ToString(),
         order.CreatedAtUtc,
+        order.LastModifiedAtUtc,
+        order.Version,
         order.Total.Amount,
         order.Currency,
         order.Items

@@ -6,6 +6,8 @@ public sealed record OrderDto(
     string CustomerEmail,
     string Status,
     DateTime CreatedAtUtc,
+    DateTime? LastModifiedAtUtc,
+    int Version,
     decimal Total,
     string Currency,
     IReadOnlyList<OrderItemDto> Items);

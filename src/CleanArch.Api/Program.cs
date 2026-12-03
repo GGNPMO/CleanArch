@@ -9,7 +9,8 @@ var builder = WebApplication.CreateBuilder(args);
 // Each layer registers its own services through its DependencyInjection class.
 builder.Services
     .AddApplication()
-    .AddPersistence()
+    .AddPersistence(builder.Configuration.GetConnectionString("Default")
+                    ?? throw new InvalidOperationException("Connection string 'Default' is missing."))
     .AddInfrastructure();
 
 builder.Services.AddControllers();
@@ -18,6 +19,8 @@ builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 
 var app = builder.Build();
+
+app.Services.EnsurePersistenceCreated();
 
 app.UseExceptionHandler();
 

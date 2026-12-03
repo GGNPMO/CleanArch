@@ -20,7 +20,44 @@ GET {{host}}/api/orders/{{create.response.body.$}}
 ### List all orders
 GET {{host}}/api/orders
 
+### Update the order (200). Returns the new version (2).
+PUT {{host}}/api/orders/{{create.response.body.$}}
+Content-Type: application/json
+
+{
+  "version": 1,
+  "items": [
+    { "productName": "Monitor", "quantity": 2, "unitPrice": 150.00 },
+    { "productName": "Cable", "quantity": 3, "unitPrice": 5.00 }
+  ]
+}
+
+### Update again with the OLD version 1 (409 Conflict: someone changed it after you read it)
+PUT {{host}}/api/orders/{{create.response.body.$}}
+Content-Type: application/json
+
+{ "version": 1, "items": [ { "productName": "Mouse", "quantity": 1, "unitPrice": 10.00 } ] }
+
+### Update over the 10,000 order limit (422 from a Domain rule)
+PUT {{host}}/api/orders/{{create.response.body.$}}
+Content-Type: application/json
+
+{ "version": 2, "items": [ { "productName": "Server", "quantity": 3, "unitPrice": 4000.00 } ] }
+
+### Same product twice (422 from a Domain rule)
+PUT {{host}}/api/orders/{{create.response.body.$}}
+Content-Type: application/json
+
+{ "version": 2, "items": [ { "productName": "Mouse", "quantity": 1, "unitPrice": 10 }, { "productName": "MOUSE", "quantity": 1, "unitPrice": 10 } ] }
+
+### Bad input (400 from Application validation; the order is never loaded)
+PUT {{host}}/api/orders/{{create.response.body.$}}
+Content-Type: application/json
+
+{ "version": 0, "items": [ { "productName": "", "quantity": 0, "unitPrice": -1 } ] }
+
 ### Cancel the order (204). Run it twice to see the Domain rule return 422.
+# After cancelling, the update request above also returns 422 ("Only placed orders can be changed").
 POST {{host}}/api/orders/{{create.response.body.$}}/cancel
 
 ### Invalid input (400 from Application validation)

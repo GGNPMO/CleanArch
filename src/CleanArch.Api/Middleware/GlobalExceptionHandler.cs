@@ -25,6 +25,12 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
                 Title = "Not found",
                 Detail = exception.Message
             },
+            ConcurrencyConflictException => new ProblemDetails
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "Conflict",
+                Detail = exception.Message
+            },
             DomainException => new ProblemDetails
             {
                 Status = StatusCodes.Status422UnprocessableEntity,
