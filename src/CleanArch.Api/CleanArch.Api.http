@@ -1,0 +1,33 @@
+@host = http://localhost:5257
+
+### Create an order (201 + new id)
+# @name create
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerEmail": "jane@example.com",
+  "currency": "USD",
+  "items": [
+    { "productName": "Keyboard", "quantity": 1, "unitPrice": 49.99 },
+    { "productName": "Mouse", "quantity": 2, "unitPrice": 19.50 }
+  ]
+}
+
+### Get the order just created
+GET {{host}}/api/orders/{{create.response.body.$}}
+
+### List all orders
+GET {{host}}/api/orders
+
+### Cancel the order (204). Run it twice to see the Domain rule return 422.
+POST {{host}}/api/orders/{{create.response.body.$}}/cancel
+
+### Invalid input (400 from Application validation)
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{ "customerEmail": "not-an-email", "currency": "US", "items": [] }
+
+### Unknown id (404)
+GET {{host}}/api/orders/00000000-0000-0000-0000-000000000001
