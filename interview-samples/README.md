@@ -11,6 +11,7 @@ dotnet run          # runs all three demos
 | [Coupling.cs](Coupling.cs) | 7 types of coupling (worst to best) |
 | [Cohesion.cs](Cohesion.cs) | 7 types of cohesion (worst to best) |
 | [Threading.cs](Threading.cs) | race condition, deadlock, semaphore, concurrent collections, cancellation, channels, async |
+| [Concurrency.cs](Concurrency.cs) | pessimistic vs optimistic concurrency control (last item in stock, edit-form conflict) |
 
 ---
 
@@ -181,3 +182,133 @@ Measure first, and use thread-local accumulation (`Parallel.For` with local init
 | Stop work | `CancellationToken` |
 | Wait for many | `Task.WhenAll` |
 | Lazy thread-safe init | `Lazy<T>` |
+
+---
+
+## 4. Concurrency Control: Pessimistic vs Optimistic
+
+**The problem: lost update.** Two users read the same row, both change it, and the second write silently overwrites the first.
+
+Scenario in [Concurrency.cs](Concurrency.cs): **1 unit left in stock, Asha and Ravi click "Buy" at the same moment.**
+
+```text
+No control  | Asha: bought it | Ravi: bought it                        => sold 2 of 1, OVERSOLD!
+Pessimistic | Asha: bought it | Ravi: out of stock (waited for lock)    => sold 1 of 1, correct
+Optimistic  | Ravi: bought it (attempt 1) | Asha: out of stock (attempt 2) => sold 1 of 1, correct
+```
+
+| | Pessimistic | Optimistic |
+|---|---|---|
+| Assumption | Conflicts are **likely** | Conflicts are **rare** |
+| How | **Lock the row before reading**; others wait | **No lock**; check a `Version` when saving |
+| On conflict | Can't happen; the second user waits | Save affects 0 rows, so **retry** or **tell the user** |
+| Cost | Blocking, lower throughput, deadlock risk, lock timeouts | Wasted work on conflict, retry logic |
+| Works across HTTP requests? | **No** (you can't hold a DB lock while a user thinks) | **Yes** (version travels in the form or ETag) |
+| Typical use | Seat/ticket booking at peak, bank balance, inventory hot spot, job queue | Edit forms, CRUD APIs, most business entities |
+
+### How it looks in a real database
+
+**Optimistic: SQL**
+```sql
+UPDATE Products
+SET    Price = @price, Version = Version + 1
+WHERE  Id = @id AND Version = @versionUserSaw;
+-- @@ROWCOUNT = 0  =>  someone else changed it  =>  conflict (HTTP 409 / 412)
+```
+
+**Optimistic: EF Core**
+```csharp
+public class Product
+{
+    public int Id { get; set; }
+    public decimal Price { get; set; }
+    [Timestamp] public byte[] RowVersion { get; set; } = [];   // SQL Server rowversion, auto-incremented
+    // or: builder.Property(p => p.Version).IsConcurrencyToken();
+}
+
+try
+{
+    product.Price = newPrice;
+    db.Entry(product).Property(p => p.RowVersion).OriginalValue = rowVersionFromClient;
+    await db.SaveChangesAsync();          // EF adds "WHERE RowVersion = @original"
+}
+catch (DbUpdateConcurrencyException)
+{
+    return Conflict("Changed by someone else. Reload and try again.");
+}
+```
+The main CleanArch project uses the same idea: `Order.Version` in [Order.cs](../src/CleanArch.Domain/Entities/Order.cs), together with `ConcurrencyConflictException`.
+
+**Pessimistic: SQL Server / PostgreSQL**
+```sql
+BEGIN TRAN;
+SELECT * FROM Products WITH (UPDLOCK, ROWLOCK) WHERE Id = @id;  -- SQL Server
+-- SELECT * FROM Products WHERE Id = @id FOR UPDATE;            -- PostgreSQL
+UPDATE Products SET Stock = Stock - 1 WHERE Id = @id;
+COMMIT;                                                          -- lock released here
+```
+
+**Pessimistic: EF Core** (EF has no built-in lock API, so use raw SQL inside a transaction)
+```csharp
+await using var tx = await db.Database.BeginTransactionAsync();
+var p = await db.Products
+    .FromSql($"SELECT * FROM Products WITH (UPDLOCK, ROWLOCK) WHERE Id = {id}")
+    .SingleAsync();
+if (p.Stock <= 0) return OutOfStock();
+p.Stock--;
+await db.SaveChangesAsync();
+await tx.CommitAsync();
+```
+
+**Often the best answer: a single atomic UPDATE (no read at all)**
+```sql
+UPDATE Products SET Stock = Stock - 1 WHERE Id = @id AND Stock > 0;
+-- 1 row => sold, 0 rows => out of stock. No lock held across round-trips, no retry.
+```
+
+### Scenario Q&A
+
+**Q1. What is a lost update? Give a real example.**
+Two admins open the same product page at version 1. Asha changes the price to 449 and saves. Ravi changes the description, but his form still holds the old price of 499, and he saves. Asha's price change disappears without any error. The edit-form demo shows optimistic control rejecting Ravi's save instead.
+
+**Q2. You're building a product edit page in a web app. Which do you use?**
+**Optimistic.** The user may keep the form open for 10 minutes, and holding a DB lock that long would block everyone. Send the `Version` (or ETag) with the form, include it in the `WHERE`, and return **409 Conflict** (or **412 Precondition Failed** with `If-Match`) if it doesn't match. Show the latest data and let the user re-apply the change. Don't retry automatically, because a human decision is involved.
+
+**Q3. Flash sale: 100 units, 50,000 users in 1 minute. Which approach?**
+Not plain optimistic, because almost every save would conflict and the retry storm wastes the database. The options, from best to worst:
+- **Atomic conditional update**: `UPDATE ... SET Stock = Stock - 1 WHERE Stock > 0`.
+- **Queue the requests**, so a single consumer per product removes contention entirely.
+- **Redis `DECR`** as a fast gate in front of the database.
+- **Pessimistic** row lock with a short timeout.
+
+**Q4. Movie seat booking: two people pick seat A7 at once.**
+For the final confirm step, use pessimistic locking (`SELECT ... FOR UPDATE` on the seat) or a unique constraint on `(ShowId, SeatNo)`. The database then rejects the second insert, which is the simplest option. For "hold this seat for 10 minutes while paying", use a **reservation row with an expiry time**, not a DB lock.
+
+**Q5. Bank transfer from account A to B. Which approach, and what can go wrong?**
+Pessimistic locking inside one transaction is common, because money needs to be correct and contention per account is moderate. The danger is **deadlock**: transfer A→B locks A then B, while B→A locks B then A. Fix it by always locking accounts **in the same order** (for example, lowest Id first), keeping transactions short, and setting lock timeouts.
+
+**Q6. Optimistic save failed. Should the code retry automatically?**
+Only when the operation can be **recomputed safely from fresh data** with no human input. Decrementing stock qualifies, as `OptimisticCheckout` shows by re-reading, re-checking, and retrying. Limit the number of attempts and add jitter or backoff. Never auto-retry an edit form, because you would overwrite the other user's change, which is the lost update you were trying to prevent.
+
+**Q7. What do you use as the version token?**
+- An integer `Version` column you increment yourself, as `Order.Version` does in this repo.
+- A SQL Server `rowversion` / `[Timestamp]`, which the database updates automatically.
+- PostgreSQL's `xmin` system column.
+- A `LastModifiedUtc` timestamp works but is weaker, because of clock precision and two writes in the same tick.
+- For HTTP, expose the version as an **ETag** and require **If-Match** on PUT/PATCH.
+
+**Q8. Isn't a higher isolation level (Serializable) enough?**
+Serializable prevents the anomaly, but the database does it by locking ranges (SQL Server) or by aborting one transaction (PostgreSQL SSI), which is concurrency control under the hood. It's expensive and applies to everything in the transaction. Explicit optimistic or pessimistic control is targeted at the rows that matter. Note that the default **Read Committed does not prevent lost updates**.
+
+**Q9. Can C# `lock` replace database locking?**
+Only with **one app instance**. A C# `lock` lives in one process's memory. With 3 web servers behind a load balancer, three different locks exist. Use database locks, optimistic versions, or a **distributed lock** (for example, Redis with RedLock, or SQL Server `sp_getapplock`).
+
+**Q10. What are the downsides of pessimistic locking in a web API?**
+- Threads and connections are held while waiting, so the connection pool runs out.
+- There is a risk of deadlocks.
+- A crashed client could hold locks; transactions must time out.
+- Lower throughput.
+Always keep the lock scope tiny: lock, read, write, commit. Never put an external call such as payment or email inside it.
+
+**Q11. How do you choose, in one sentence?**
+Use **optimistic by default**. Switch to **pessimistic** (or an atomic update or a queue) for a small set of **high-contention hot rows** where conflicts would be frequent, or where a failed attempt is expensive.
